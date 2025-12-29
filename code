@@ -1,0 +1,403 @@
+/****************************************************
+ *          SNAKE GAME (Colored)
+ ****************************************************/
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+#ifdef _WIN32
+#include <conio.h>
+#include <windows.h>
+#else
+#include <unistd.h>
+#include <termios.h>
+#include <fcntl.h>
+#endif
+
+/*************** GLOBAL CONSTANTS & STATE ***************/
+
+#define MAX_SNAKE 1000
+#define DEFAULT_WIDTH  50
+#define DEFAULT_HEIGHT 25
+
+#define SNAKE_HEAD 'O'
+#define SNAKE_BODY 'o'
+#define FOOD_CHAR  '*'
+#define EMPTY_CHAR ' '
+
+int boardWidth  = DEFAULT_WIDTH;
+int boardHeight = DEFAULT_HEIGHT;
+
+int snakeLength = 3;
+int snakeX[MAX_SNAKE];
+int snakeY[MAX_SNAKE];
+
+int foodX, foodY;
+int score = 0;
+char direction = 'd';   
+
+
+/*************** START MENU & INSTRUCTIONS ***************/
+
+#ifdef _WIN32
+#define CLEAR "cls"
+#define PAUSE() _getch()
+#else
+#define CLEAR "clear"
+#define PAUSE() getchar()
+#endif
+
+
+void showInstructions() {
+    system(CLEAR);
+    printf("============== INSTRUCTIONS ==============\n");
+    printf("🐍 Use W/A/S/D keys to move the snake.\n");
+    printf("🍎 Eat the * to grow and score points.\n");
+    printf("⚠ Avoid hitting walls or yourself.\n");
+    printf("\nPress any key to return to the menu...");
+    PAUSE();
+}
+
+int showStartMenu() {
+    int choice;
+    while (1) {
+        system(CLEAR);
+        printf("============== SNAKE GAME ===============\n");
+        printf("1. Start Game\n");
+        printf("2. Instructions\n");
+        printf("3. Exit\n");
+        printf("Enter your choice: ");
+        if(scanf("%d", &choice) != 1){
+            while(getchar() != '\n'); 
+            choice = 0;
+        }
+
+        if (choice == 1) return 1;
+        else if (choice == 2) showInstructions();
+        else if (choice == 3) exit(0);
+        else {
+            printf("Invalid choice! Try again...\n");
+#ifdef _WIN32
+            Sleep(10000);
+#else
+            usleep(15000000);
+#endif
+        }
+    }
+}
+
+
+/*********************** COLOR UTILS (Windows Only) ***************/
+
+#ifdef _WIN32
+void setColor(int color) {
+    SetConsoleTextAttribute(GetStdHandle(STD_OUTPUT_HANDLE), color);
+}
+#else
+#define setColor(c) 
+#endif
+
+/********************** INPUT HANDLING *******************/
+
+int isReverse(char cur, char next) {
+    return (cur=='w'&&next=='s')||(cur=='s'&&next=='w')||
+           (cur=='a'&&next=='d')||(cur=='d'&&next=='a');
+}
+
+#ifdef _WIN32
+
+char getInput(char cur) {
+    if (_kbhit()) {
+        int c = _getch();
+
+        if (c == 0 || c == 224) {
+            int a = _getch();
+            if (a == 72 && !isReverse(cur,'w')) return 'w';
+            if (a == 80 && !isReverse(cur,'s')) return 's';
+            if (a == 75 && !isReverse(cur,'a')) return 'a';
+            if (a == 77 && !isReverse(cur,'d')) return 'd';
+        } else {
+            char x = (char)c;
+            if ((x=='w'||x=='W') && !isReverse(cur,'w')) return 'w';
+            if ((x=='s'||x=='S') && !isReverse(cur,'s')) return 's';
+            if ((x=='a'||x=='A') && !isReverse(cur,'a')) return 'a';
+            if ((x=='d'||x=='D') && !isReverse(cur,'d')) return 'd';
+        }
+    }
+    return cur;
+}
+
+#else   // ---------- LINUX / MAC ----------
+
+void setNonBlock(struct termios *old) {
+    struct termios newt;
+    tcgetattr(0, old);
+    newt = *old;
+    newt.c_lflag &= ~(ICANON | ECHO);
+    tcsetattr(0, TCSANOW, &newt);
+
+    int flags = fcntl(0, F_GETFL, 0);
+    fcntl(0, F_SETFL, flags | O_NONBLOCK);
+}
+
+void restoreTerm(struct termios *old) {
+    tcsetattr(0, TCSANOW, old);
+}
+
+char getInput(char cur) {
+    struct termios old;
+    setNonBlock(&old);
+
+    char ch = 0;
+    read(0, &ch, 1);
+
+    restoreTerm(&old);
+
+    if (ch == 27) {
+        char seq[3];
+        if (read(0, seq, 2) == 2) {
+            if (seq[0] == '[') {
+                if (seq[1] == 'A' && !isReverse(cur,'w')) return 'w';
+                if (seq[1] == 'B' && !isReverse(cur,'s')) return 's';
+                if (seq[1] == 'D' && !isReverse(cur,'a')) return 'a';
+                if (seq[1] == 'C' && !isReverse(cur,'d')) return 'd';
+            }
+        }
+    }
+
+    if ((ch=='w'||ch=='W') && !isReverse(cur,'w')) return 'w';
+    if ((ch=='s'||ch=='S') && !isReverse(cur,'s')) return 's';
+    if ((ch=='a'||ch=='A') && !isReverse(cur,'a')) return 'a';
+    if ((ch=='d'||ch=='D') && !isReverse(cur,'d')) return 'd';
+
+    return cur;
+}
+
+#endif
+
+/*********************** SETUP **************************/
+
+void initGame() {
+    score = 0;
+    snakeLength = 3;
+
+    int cx = boardWidth / 4;
+    int cy = boardHeight / 2;
+
+    snakeX[0] = cx;     snakeY[0] = cy;
+    snakeX[1] = cx - 1; snakeY[1] = cy;
+    snakeX[2] = cx - 2; snakeY[2] = cy;
+
+    direction = 'd';
+}
+
+/************************ FOOD **************************/
+
+void placeFood() {
+    foodX = rand() % boardWidth;
+    foodY = rand() % boardHeight;
+
+    for (int i = 0; i < snakeLength; i++) {
+        if (snakeX[i] == foodX && snakeY[i] == foodY) {
+            placeFood();
+            return;
+        }
+    }
+}
+
+/************************ BOARD **************************/
+
+void drawBoard() {
+#ifdef _WIN32
+    system("cls");
+#else
+    system("clear");
+#endif
+
+    setColor(3);
+    for (int i = 0; i < boardWidth + 2; i++) printf("#");
+    printf("\n");
+
+    for (int y = 0; y < boardHeight; y++) {
+        printf("#");
+        for (int x = 0; x < boardWidth; x++) {
+            if (x == snakeX[0] && y == snakeY[0]) {
+                setColor(10);
+                printf("%c", SNAKE_HEAD);
+                setColor(7);
+            } else if (x == foodX && y == foodY) {
+                setColor(4); 
+                printf("%c", FOOD_CHAR);
+                setColor(7);
+            } else {
+                int isBody = 0;
+                for (int i = 1; i < snakeLength; i++) {
+                    if (snakeX[i] == x && snakeY[i] == y) {
+                        setColor(2); // green body
+                        printf("%c", SNAKE_BODY);
+                        setColor(7);
+                        isBody = 1;
+                        break;
+                    }
+                }
+                if (!isBody) printf("%c", EMPTY_CHAR);
+            }
+        }
+        printf("#\n");
+    }
+
+    for (int i = 0; i < boardWidth + 2; i++) printf("#");
+    printf("\nScore: %d\n", score);
+}
+
+/***************** HIGH SCORE BOARD *******************/
+
+#define HIGH_SCORE_FILE "highscores.txt"
+#define MAX_SCORES 5
+
+struct Score {
+    char name[30];
+    int points;
+};
+
+void saveScore(int score) {
+    struct Score scores[MAX_SCORES + 1];
+    struct Score newScore;
+    FILE *file;
+    int count = 0;
+
+    printf("\nEnter your name: ");
+    scanf("%s", newScore.name);
+    newScore.points = score;
+
+    file = fopen(HIGH_SCORE_FILE, "r");
+    if (file != NULL) {
+        while (fscanf(file, "%s %d", scores[count].name, &scores[count].points) == 2) {
+            count++;
+            if (count >= MAX_SCORES) break;
+        }
+        fclose(file);
+    }
+
+    scores[count++] = newScore;
+
+    for (int i = 0; i < count - 1; i++) {
+        for (int j = i + 1; j < count; j++) {
+            if (scores[j].points > scores[i].points) {
+                struct Score temp = scores[i];
+                scores[i] = scores[j];
+                scores[j] = temp;
+            }
+        }
+    }
+
+    //top scores
+    file = fopen(HIGH_SCORE_FILE, "w");
+    if (file != NULL) {
+        for (int i = 0; i < count && i < MAX_SCORES; i++) {
+            fprintf(file, "%s %d\n", scores[i].name, scores[i].points);
+        }
+        fclose(file);
+    }
+}
+
+
+void showHighScores() {
+    FILE *file = fopen(HIGH_SCORE_FILE, "r");
+    struct Score s;
+    int rank = 1;
+
+    system(
+#ifdef _WIN32
+           "cls"
+#else
+           "clear"
+#endif
+    );
+
+    printf("============== HIGH SCORES ==============\n");
+
+    if (!file) {
+        printf("No high scores yet!\n");
+#ifdef _WIN32
+        _getch();
+#else
+        getchar();
+#endif
+        return;
+    }
+
+    while (fscanf(file, "%s %d", s.name, &s.points) == 2 && rank <= MAX_SCORES) {
+        printf("%d. %-10s  %d\n", rank++, s.name, s.points);
+    }
+
+    fclose(file);
+    printf("\nPress any key to return to menu...");
+#ifdef _WIN32
+    _getch();
+#else
+    getchar();
+#endif
+}
+
+/*********************** LOGIC **************************/
+
+int updateGame() {
+    for (int i = snakeLength - 1; i > 0; i--) {
+        snakeX[i] = snakeX[i - 1];
+        snakeY[i] = snakeY[i - 1];
+    }
+
+    if (direction == 'w') snakeY[0]--;
+    if (direction == 's') snakeY[0]++;
+    if (direction == 'a') snakeX[0]--;
+    if (direction == 'd') snakeX[0]++;
+
+    if (snakeX[0] < 0 || snakeX[0] >= boardWidth ||
+        snakeY[0] < 0 || snakeY[0] >= boardHeight)
+        return 0;
+
+    for (int i = 1; i < snakeLength; i++) {
+        if (snakeX[0] == snakeX[i] && snakeY[0] == snakeY[i])
+            return 0;
+    }
+
+    if (snakeX[0] == foodX && snakeY[0] == foodY) {
+        snakeLength++;
+        score += 10;
+        placeFood();
+    }
+
+    return 1;
+}
+
+/************************ MAIN **************************/
+
+int main() {
+    while(1) {
+        if(showStartMenu()) {   
+            srand(time(NULL));
+            initGame();
+            placeFood();
+
+            while (1) {
+                direction = getInput(direction); 
+                if (!updateGame()) break;        
+                drawBoard();                     
+#ifdef _WIN32
+                Sleep(1000);                      
+#else
+                usleep(1500000);
+#endif
+            }
+
+            printf("\n===== GAME OVER =====\nFinal Score: %d\n", score);
+
+            saveScore(score);
+
+            showHighScores();
+        }
+    }
+    return 0;
+}
